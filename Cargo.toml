@@ -1,0 +1,82 @@
+[package]
+name        = "rwb"
+version     = "0.1.0"
+edition     = "2021"
+authors     = ["RWB Contributors"]
+license     = "MIT"
+description = "A minimal, keyboard-driven web browser — built from scratch in Rust."
+repository  = "https://github.com/user/rwb"
+readme      = "README.md"
+keywords    = ["browser", "web", "gui", "minimal"]
+categories  = ["gui", "web-programming"]
+
+[features]
+default = ["gui"]
+gui     = ["dep:eframe", "dep:egui"]
+headless = []
+
+[[bin]]
+name = "rwb"
+path = "src/main.rs"
+
+[lib]
+name = "rwb"
+path = "src/lib.rs"
+
+[dependencies]
+# --- GUI ---
+eframe = { version = "0.31", optional = true }
+egui   = { version = "0.31", optional = true }
+
+# --- Async / Networking ---
+tokio   = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+reqwest = { version = "0.12", features = ["blocking", "cookies", "gzip", "brotli"] }
+
+# --- HTML / CSS ---
+html5ever   = "0.29"
+markup5ever = "0.14"
+cssparser   = "0.34"
+
+# --- URL ---
+url = "2"
+
+# --- CLI & Config ---
+clap  = { version = "4", features = ["derive"] }
+dirs  = "6"
+toml  = "0.8"
+serde = { version = "1", features = ["derive"] }
+
+# --- Logging ---
+log        = "0.4"
+env_logger = "0.11"
+
+# --- Error handling ---
+thiserror = "2"
+anyhow    = "1"
+
+[profile.release]
+opt-level = 3
+lto       = "thin"
+strip     = "symbols"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic                      = { level = "warn", priority = -1 }
+nursery                       = { level = "warn", priority = -1 }
+unwrap_used                   = "warn"
+expect_used                   = "warn"
+missing_docs_in_private_items = "allow"
+# Allow noisy pedantic lints that add friction without value:
+must_use_candidate            = "allow"
+match_same_arms               = "allow"
+too_many_lines                = "allow"
+struct_excessive_bools        = "allow"
+missing_errors_doc            = "allow"
+option_if_let_else            = "allow"
+use_self                      = "allow"
+missing_const_for_fn          = "allow"
+redundant_closure             = "allow"
+unnecessary_map_or            = "allow"
+assigning_clones              = "allow"
