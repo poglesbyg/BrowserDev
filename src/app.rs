@@ -12,7 +12,7 @@ use egui::{
     RichText, ScrollArea, TopBottomPanel, Vec2,
 };
 
-use crate::config::Config;
+use crate::config::{Action, Config, KeyChord, ParsedKeybindings};
 use crate::network;
 use crate::renderer::{self, RenderCtx};
 use crate::tab::{PageState, Tab};
@@ -33,30 +33,40 @@ enum Mode {
 
 pub struct BrowserApp {
     cfg: Config,
+    keybindings: ParsedKeybindings,
     tabs: Vec<Tab>,
     active_tab: usize,
     mode: Mode,
     url_input: String,
     command_input: String,
     status_message: String,
+    /// Buffer for multi-key sequences (e.g. `gg`).
+    pending_keys: Vec<KeyChord>,
 }
 
 impl BrowserApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>, cfg: Config, start_url: String) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, cfg: Config, start_url: String) -> Self {
+        // Install image loaders so ui.image() can fetch and decode images.
+        egui_extras::install_image_loaders(&cc.egui_ctx);
+
         let first_tab = if start_url.is_empty() {
             Tab::blank(cfg.network.clone())
         } else {
             Tab::navigate_to(&start_url, cfg.network.clone())
         };
 
+        let keybindings = ParsedKeybindings::from_config(&cfg.keybindings);
+
         Self {
             cfg,
+            keybindings,
             tabs: vec![first_tab],
             active_tab: 0,
             mode: Mode::Normal,
             url_input: start_url,
             command_input: String::new(),
             status_message: String::new(),
+            pending_keys: Vec::new(),
         }
     }
 
@@ -110,10 +120,33 @@ impl BrowserApp {
     // ── Navigate ────────────────────────────────────────────────
 
     fn go(&mut self, url: &str) {
-        let url = url.to_string();
+        let url = if Self::looks_like_url(url) {
+            url.to_string()
+        } else {
+            // Treat as a search query.
+            self.cfg.general.search_engine.replace("{}", &urlencoding::encode(url))
+        };
         self.tab_mut().navigate(&url);
-        self.url_input = url;
+        self.url_input.clone_from(&url);
         self.mode = Mode::Normal;
+    }
+
+    /// Heuristic: does the input look like a URL rather than a search query?
+    fn looks_like_url(input: &str) -> bool {
+        let s = input.trim();
+        // Has an explicit scheme.
+        if s.starts_with("http://") || s.starts_with("https://") || s.starts_with("file://") {
+            return true;
+        }
+        // Has a dot and no spaces → likely a domain name.
+        if !s.contains(' ') && s.contains('.') {
+            return true;
+        }
+        // localhost or IP-style
+        if s.starts_with("localhost") || s.starts_with("127.") || s.starts_with("[::") {
+            return true;
+        }
+        false
     }
 
     // ── Command execution ───────────────────────────────────────
@@ -327,12 +360,14 @@ impl eframe::App for BrowserApp {
 
         // ── Content area ────────────────────────────────────────
         let mut link_nav: Option<String> = None;
+        let scroll_y = self.tab().scroll_y;
 
         CentralPanel::default()
             .frame(Frame::NONE.inner_margin(Margin::same(12)))
             .show(ctx, |ui| {
-                ScrollArea::vertical()
+                let scroll_output = ScrollArea::vertical()
                     .auto_shrink([false, false])
+                    .vertical_scroll_offset(scroll_y)
                     .show(ui, |ui| {
                         match &self.tab().state {
                             PageState::Blank => {
@@ -353,6 +388,7 @@ impl eframe::App for BrowserApp {
                                 let rctx = RenderCtx {
                                     base_font_size: self.cfg.appearance.font_size,
                                     dark_mode: self.cfg.appearance.dark_mode,
+                                    base_url: self.tab().url.clone(),
                                 };
                                 let clicks = renderer::render(ui, dom, &rctx);
                                 if let Some(href) = clicks.into_iter().next() {
@@ -374,6 +410,11 @@ impl eframe::App for BrowserApp {
                             }
                         }
                     });
+
+                // Sync scroll position back to tab state so keyboard
+                // scroll offsets stay consistent with the actual egui
+                // scroll position.
+                self.tab_mut().scroll_y = scroll_output.state.offset.y;
             });
 
         // Navigate to clicked link (after panel borrow is released).
@@ -387,60 +428,112 @@ impl eframe::App for BrowserApp {
 
 impl BrowserApp {
     fn handle_normal_keys(&mut self, ctx: &Context) {
-        ctx.input(|input| {
-            // Scroll
-            if input.key_pressed(Key::J) {
+        // Collect all key presses this frame.
+        let pressed: Vec<(Key, bool)> = ctx.input(|input| {
+            let shift = input.modifiers.shift;
+            // Check all letter keys plus semicolon.
+            let keys = [
+                Key::A, Key::B, Key::C, Key::D, Key::E, Key::F,
+                Key::G, Key::H, Key::I, Key::J, Key::K, Key::L,
+                Key::M, Key::N, Key::O, Key::P, Key::Q, Key::R,
+                Key::S, Key::T, Key::U, Key::V, Key::W, Key::X,
+                Key::Y, Key::Z, Key::Semicolon,
+            ];
+            keys.into_iter()
+                .filter(|k| input.key_pressed(*k))
+                .map(|k| (k, shift))
+                .collect()
+        });
+
+        if pressed.is_empty() {
+            return;
+        }
+
+        for (key, shift) in pressed {
+            let chord = KeyChord { key, shift };
+            self.pending_keys.push(chord);
+
+            // Check for a full match.
+            if let Some(action) = self.find_match() {
+                self.pending_keys.clear();
+                self.execute_action(action, ctx);
+            } else if !self.keybindings.has_prefix(&self.pending_keys) {
+                // No binding starts with this prefix — reset.
+                self.pending_keys.clear();
+            }
+            // Otherwise keep accumulating (prefix matched, waiting for
+            // more keys — e.g. first `g` of `gg`).
+        }
+    }
+
+    /// Check if `pending_keys` exactly matches any binding.
+    fn find_match(&self) -> Option<Action> {
+        for (action, kb) in self.keybindings.iter() {
+            if kb.steps.len() == self.pending_keys.len()
+                && kb.steps.iter().zip(&self.pending_keys).all(|(a, b)| a == b)
+            {
+                return Some(action);
+            }
+        }
+        None
+    }
+
+    /// Execute the action triggered by a keybinding.
+    fn execute_action(&mut self, action: Action, ctx: &Context) {
+        match action {
+            Action::ScrollDown => {
                 self.tab_mut().scroll_y += 60.0;
             }
-            if input.key_pressed(Key::K) {
+            Action::ScrollUp => {
                 self.tab_mut().scroll_y -= 60.0;
             }
-
-            // Open URL
-            if input.key_pressed(Key::O) {
+            Action::HalfPageDown => {
+                let h = ctx.screen_rect().height();
+                self.tab_mut().scroll_y += h / 2.0;
+            }
+            Action::HalfPageUp => {
+                let h = ctx.screen_rect().height();
+                self.tab_mut().scroll_y -= h / 2.0;
+            }
+            Action::Top => {
+                self.tab_mut().scroll_y = 0.0;
+            }
+            Action::Bottom => {
+                self.tab_mut().scroll_y = f32::MAX;
+            }
+            Action::OpenUrl => {
                 self.mode = Mode::Insert;
                 self.url_input.clear();
             }
-
-            // Command mode
-            if input.key_pressed(Key::Semicolon) && input.modifiers.shift {
+            Action::CommandMode => {
                 self.mode = Mode::Command;
                 self.command_input.clear();
                 self.status_message.clear();
             }
-
-            // Reload
-            if input.key_pressed(Key::R) {
+            Action::Reload => {
                 self.tab_mut().reload();
             }
-
-            // Back / Forward (Shift+H / Shift+L)
-            if input.key_pressed(Key::H) && input.modifiers.shift {
+            Action::Back => {
                 self.tab_mut().back();
             }
-            if input.key_pressed(Key::L) && input.modifiers.shift {
+            Action::Forward => {
                 self.tab_mut().forward();
             }
-
-            // Tab management
-            if input.key_pressed(Key::T) {
+            Action::NewTab => {
                 self.new_tab();
             }
-            if input.key_pressed(Key::X) {
+            Action::CloseTab => {
                 self.close_tab();
             }
-            // Next / Prev tab (Shift+J / Shift+K)
-            if input.key_pressed(Key::J) && input.modifiers.shift {
+            Action::NextTab => {
                 self.next_tab();
             }
-            if input.key_pressed(Key::K) && input.modifiers.shift {
+            Action::PrevTab => {
                 self.prev_tab();
             }
-
-            // Quit
-            if input.key_pressed(Key::Q) {
+            Action::Quit => {
                 std::process::exit(0);
             }
-        });
+        }
     }
 }

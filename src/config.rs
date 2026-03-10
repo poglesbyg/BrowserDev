@@ -159,3 +159,207 @@ impl Default for KeybindingsConfig {
         }
     }
 }
+
+// ── Keybinding parsing ─────────────────────────────────────────────
+
+#[cfg(feature = "gui")]
+mod keybind_parse {
+    use egui::Key;
+
+    use super::KeybindingsConfig;
+
+    /// A parsed keybinding: one or more key chords in sequence.
+    ///
+    /// Single-key bindings (`"j"`, `"G"`) are by far the most common.
+    /// Multi-key sequences (`"gg"`) are supported via prefix matching.
+    #[derive(Debug, Clone)]
+    pub struct Keybind {
+        pub steps: Vec<KeyChord>,
+    }
+
+    /// A single key press, possibly with modifiers.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct KeyChord {
+        pub key: Key,
+        pub shift: bool,
+    }
+
+    impl KeyChord {
+        /// Does this chord match a given key press + shift state?
+        pub fn matches(&self, key: Key, shift: bool) -> bool {
+            self.key == key && self.shift == shift
+        }
+    }
+
+    /// Parse a keybinding string into a sequence of `KeyChord`s.
+    ///
+    /// Conventions:
+    /// - A lowercase letter → the key, no shift.
+    /// - An uppercase letter → the key, shift held.
+    /// - `":"` → `Key::Semicolon` + shift (standard US layout).
+    /// - Multi-character strings like `"gg"` → two consecutive chords.
+    pub fn parse_keybind(s: &str) -> Option<Keybind> {
+        if s.is_empty() {
+            return None;
+        }
+
+        let mut steps = Vec::with_capacity(s.len());
+        for ch in s.chars() {
+            let chord = parse_char(ch)?;
+            steps.push(chord);
+        }
+
+        Some(Keybind { steps })
+    }
+
+    fn parse_char(ch: char) -> Option<KeyChord> {
+        match ch {
+            ':' => Some(KeyChord { key: Key::Semicolon, shift: true }),
+            'a'..='z' => {
+                let key = letter_to_key(ch)?;
+                Some(KeyChord { key, shift: false })
+            }
+            'A'..='Z' => {
+                let key = letter_to_key(ch.to_ascii_lowercase())?;
+                Some(KeyChord { key, shift: true })
+            }
+            _ => None,
+        }
+    }
+
+    fn letter_to_key(ch: char) -> Option<Key> {
+        match ch {
+            'a' => Some(Key::A),
+            'b' => Some(Key::B),
+            'c' => Some(Key::C),
+            'd' => Some(Key::D),
+            'e' => Some(Key::E),
+            'f' => Some(Key::F),
+            'g' => Some(Key::G),
+            'h' => Some(Key::H),
+            'i' => Some(Key::I),
+            'j' => Some(Key::J),
+            'k' => Some(Key::K),
+            'l' => Some(Key::L),
+            'm' => Some(Key::M),
+            'n' => Some(Key::N),
+            'o' => Some(Key::O),
+            'p' => Some(Key::P),
+            'q' => Some(Key::Q),
+            'r' => Some(Key::R),
+            's' => Some(Key::S),
+            't' => Some(Key::T),
+            'u' => Some(Key::U),
+            'v' => Some(Key::V),
+            'w' => Some(Key::W),
+            'x' => Some(Key::X),
+            'y' => Some(Key::Y),
+            'z' => Some(Key::Z),
+            _ => None,
+        }
+    }
+
+    /// All parsed keybindings, ready for matching at runtime.
+    #[derive(Debug, Clone)]
+    pub struct ParsedKeybindings {
+        pub scroll_down: Option<Keybind>,
+        pub scroll_up: Option<Keybind>,
+        pub half_page_down: Option<Keybind>,
+        pub half_page_up: Option<Keybind>,
+        pub top: Option<Keybind>,
+        pub bottom: Option<Keybind>,
+        pub back: Option<Keybind>,
+        pub forward: Option<Keybind>,
+        pub reload: Option<Keybind>,
+        pub new_tab: Option<Keybind>,
+        pub close_tab: Option<Keybind>,
+        pub next_tab: Option<Keybind>,
+        pub prev_tab: Option<Keybind>,
+        pub open_url: Option<Keybind>,
+        pub command_mode: Option<Keybind>,
+        pub quit: Option<Keybind>,
+    }
+
+    impl ParsedKeybindings {
+        pub fn from_config(kb: &KeybindingsConfig) -> Self {
+            Self {
+                scroll_down: parse_keybind(&kb.scroll_down),
+                scroll_up: parse_keybind(&kb.scroll_up),
+                half_page_down: parse_keybind(&kb.half_page_down),
+                half_page_up: parse_keybind(&kb.half_page_up),
+                top: parse_keybind(&kb.top),
+                bottom: parse_keybind(&kb.bottom),
+                back: parse_keybind(&kb.back),
+                forward: parse_keybind(&kb.forward),
+                reload: parse_keybind(&kb.reload),
+                new_tab: parse_keybind(&kb.new_tab),
+                close_tab: parse_keybind(&kb.close_tab),
+                next_tab: parse_keybind(&kb.next_tab),
+                prev_tab: parse_keybind(&kb.prev_tab),
+                open_url: parse_keybind(&kb.open_url),
+                command_mode: parse_keybind(&kb.command_mode),
+                quit: parse_keybind(&kb.quit),
+            }
+        }
+
+        /// Return an iterator over `(action, keybind)` pairs.
+        pub fn iter(&self) -> impl Iterator<Item = (Action, &Keybind)> {
+            [
+                (Action::ScrollDown, &self.scroll_down),
+                (Action::ScrollUp, &self.scroll_up),
+                (Action::HalfPageDown, &self.half_page_down),
+                (Action::HalfPageUp, &self.half_page_up),
+                (Action::Top, &self.top),
+                (Action::Bottom, &self.bottom),
+                (Action::Back, &self.back),
+                (Action::Forward, &self.forward),
+                (Action::Reload, &self.reload),
+                (Action::NewTab, &self.new_tab),
+                (Action::CloseTab, &self.close_tab),
+                (Action::NextTab, &self.next_tab),
+                (Action::PrevTab, &self.prev_tab),
+                (Action::OpenUrl, &self.open_url),
+                (Action::CommandMode, &self.command_mode),
+                (Action::Quit, &self.quit),
+            ]
+            .into_iter()
+            .filter_map(|(a, kb)| kb.as_ref().map(|kb| (a, kb)))
+        }
+
+        /// Returns `true` if any binding has a multi-step prefix that
+        /// starts with the given chord sequence.
+        pub fn has_prefix(&self, prefix: &[KeyChord]) -> bool {
+            if prefix.is_empty() {
+                return false;
+            }
+            self.iter().any(|(_, kb)| {
+                kb.steps.len() > prefix.len()
+                    && kb.steps[..prefix.len()] == *prefix
+            })
+        }
+    }
+
+    /// All possible actions that keybindings can trigger.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Action {
+        ScrollDown,
+        ScrollUp,
+        HalfPageDown,
+        HalfPageUp,
+        Top,
+        Bottom,
+        Back,
+        Forward,
+        Reload,
+        NewTab,
+        CloseTab,
+        NextTab,
+        PrevTab,
+        OpenUrl,
+        CommandMode,
+        Quit,
+    }
+}
+
+#[cfg(feature = "gui")]
+pub use keybind_parse::{Action, Keybind, KeyChord, ParsedKeybindings, parse_keybind};

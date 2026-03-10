@@ -7,6 +7,7 @@
 //! independently — in the Unix tradition of composable parts.
 
 pub mod config;
+pub mod css;
 pub mod dom;
 pub mod network;
 pub mod parser;
